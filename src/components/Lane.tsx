@@ -1,86 +1,281 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
-import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { LaneObject } from '../utils/mapGeneration';
+// Note: projection.ts madhun gridToScreen yet ahe
 import { gridToScreen } from '../utils/projection';
 import { TILE_SIZE, GRID_WIDTH } from '../constants/game';
+import { Car } from './Car';
+import { Log } from './Log';
+
+// 1. Static Object Component (Trees/Rocks/Bushes sathi)
+const VoxelObject = ({ type, x }: { type: 'tree' | 'rock' | 'bush'; x: number }) => {
+    const isTree = type === 'tree';
+    const isBush = type === 'bush';
+    return (
+        <View style={[
+            styles.objectBase,
+            {
+                left: x + TILE_SIZE * 0.1,
+                bottom: TILE_SIZE * 0.15, // Sit cleanly on the curb
+                backgroundColor: isTree ? '#2D5A27' : isBush ? '#3E8E34' : '#707070'
+            }
+        ]}>
+            {/* Top face to make it look 3D (brighter) */}
+            <View style={[styles.objectTop, { backgroundColor: isTree ? '#3FA531' : isBush ? '#55C246' : '#909090' }]} />
+            {/* Tree Trunk */}
+            {isTree && <View style={styles.treeTrunk} />}
+        </View>
+    );
+};
 
 interface LaneProps {
     type: 'grass' | 'road' | 'river' | 'rail';
-    index: number; // Row index in the grid
+    index: number;
+    objects?: LaneObject[];
+    speed?: number;
+    direction?: 'LEFT' | 'RIGHT';
+    status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
+    playerX: number;
+    playerY: number;
+    hasRoadAbove?: boolean;
 }
 
-export const Lane = React.memo(({ type, index }: LaneProps) => {
-    // Determine color based on type
+export const Lane = React.memo(({ type, index, objects, speed, direction, status, playerX, playerY, hasRoadAbove }: LaneProps) => {
+
+    const pos = gridToScreen(0, index);
+
     const getBackgroundColor = () => {
         switch (type) {
-            case 'grass': return '#90EE90'; // Light Green
-            case 'road': return '#808080'; // Gray
-            case 'river': return '#4682B4'; // Steel Blue
-            case 'rail': return '#DEB887'; // Burlywood
-            default: return '#90EE90';
+            case 'grass': return '#A0E880'; // Bright Voxel grass
+            case 'road': return '#404040'; // Asphalt
+            case 'river': return '#4682B4';
+            default: return '#A0E880';
         }
     };
 
-    // We render the lane as a series of tiles or a single block strip?
-    // For now, let's render a single block strip for performance, 
-    // but projected properly it might need to be individual tiles if we want 3D height variation later.
-    // Visual simplification: Render one large Rhombus/Rectangle for the row?
-    // Isometric row is diagonal on screen.
+    const getCurbColor = () => {
+        switch (type) {
+            case 'grass': return '#80C860'; // Voxel grass side-depth
+            case 'road': return '#252525'; // Pavement depth
+            case 'river': return '#306090';
+            default: return '#80C860';
+        }
+    };
 
-    // Actually, to keep it simple and grid-based, let's just render it using the projection logic for position.
-    // The lane should effectively span the width of the game world.
-
-    // Let's render individual tiles for the lane? Or a big polygon?
-    // Individual tiles is easier to reason about for "grid".
-
-    // Optimization: Render just one big view rotated?
-    // Let's try rendering tiles for now, can optimize later.
-
-    const tiles = Array.from({ length: GRID_WIDTH }).map((_, colIndex) => {
-        // Calculate position for each tile
-        const pos = gridToScreen(colIndex, index);
-
+    // 3. Objects Render Logic 
+    const laneObjects = objects?.map((obj) => {
+        const objPos = gridToScreen(obj.gridX, 0); // Local X relative to lane
         return (
-            <View
-                key={`tile-${index}-${colIndex}`}
-                style={[
-                    styles.tile,
-                    {
-                        backgroundColor: getBackgroundColor(),
-                        left: pos.x,
-                        top: pos.y,
-                        // Add alternating color for texture
-                        opacity: (colIndex + index) % 2 === 0 ? 1 : 0.9
-                    }
-                ]}
+            <VoxelObject
+                key={obj.id}
+                type={obj.type}
+                x={objPos.x}
             />
         );
     });
 
+    // 4. Render Cars
+    const renderCars = () => {
+        if (type !== 'road') return null;
+        const dir = direction || 'RIGHT';
+
+        // Slightly slower traffic for a better feel: 3s to 6s range
+        const spd = speed || 5000;
+
+        return (
+            <>
+                <Car
+                    key={`car-${index}-1`}
+                    id={`car-${index}-1`}
+                    laneIndex={index}
+                    direction={dir}
+                    speed={spd}
+                    delay={0}
+                    status={status}
+                    playerX={playerX}
+                    playerY={playerY}
+                />
+                <Car
+                    key={`car-${index}-2`}
+                    id={`car-${index}-2`}
+                    laneIndex={index}
+                    direction={dir}
+                    speed={spd}
+                    delay={spd * 0.45}
+                    status={status}
+                    playerX={playerX}
+                    playerY={playerY}
+                />
+            </>
+        );
+    };
+
+    // 5. Render Logs and Lilypads
+    const renderLogs = () => {
+        if (type !== 'river') return null;
+        const dir = direction || 'RIGHT';
+        const spd = speed || 6000;
+
+        // Determine if this lane has logs or lilypads (50/50 chance per lane)
+        const isLilypadLane = (index % 3 === 0); // Every 3rd river lane is lilypads
+
+        return (
+            <>
+                <Log
+                    key={`log-${index}-1`}
+                    id={`obj-${index}-1`}
+                    type={isLilypadLane ? 'lilypad' : 'log'}
+                    laneIndex={index}
+                    direction={dir}
+                    speed={spd}
+                    delay={0}
+                    status={status}
+                    playerX={playerX}
+                    playerY={playerY}
+                />
+                <Log
+                    key={`log-${index}-2`}
+                    id={`obj-${index}-2`}
+                    type={isLilypadLane ? 'lilypad' : 'log'}
+                    laneIndex={index}
+                    direction={dir}
+                    speed={spd}
+                    delay={spd * 0.5}
+                    status={status}
+                    playerX={playerX}
+                    playerY={playerY}
+                />
+                {isLilypadLane && (
+                    <Log
+                        key={`log-${index}-3`}
+                        id={`obj-${index}-3`}
+                        type="lilypad"
+                        laneIndex={index}
+                        direction={dir}
+                        speed={spd}
+                        delay={spd * 0.25}
+                        status={status}
+                        playerX={playerX}
+                        playerY={playerY}
+                    />
+                )}
+            </>
+        );
+    };
+
+    // 6. River Ripples Visual Detail
+    const renderRiverRipples = () => {
+        if (type !== 'river') return null;
+        return (
+            <View style={styles.rippleContainer}>
+                {Array.from({ length: 15 }).map((_, i) => (
+                    <View key={`rip-${i}`} style={styles.ripple} />
+                ))}
+            </View>
+        );
+    };
+
+    // Render road lane divider (only if the lane above is also a road)
+    const renderLaneDivider = () => {
+        if (type !== 'road' || !hasRoadAbove) return null;
+        return (
+            <View style={styles.roadMarkingsContainer}>
+                {Array.from({ length: 40 }).map((_, i) => (
+                    <View key={`mark-${i}`} style={styles.roadMarking} />
+                ))}
+            </View>
+        );
+    };
+
     return (
-        <React.Fragment>
-            {tiles}
-        </React.Fragment>
+        <View style={[styles.laneContainer, { zIndex: 1000 - index, top: pos.y }]}>
+            {/* The infinite Voxel strip with a 3D curb */}
+            <View style={[
+                styles.strip,
+                {
+                    backgroundColor: getBackgroundColor(),
+                    borderBottomColor: getCurbColor(),
+                }
+            ]} />
+            {renderLaneDivider()}
+            {renderRiverRipples()}
+            {laneObjects}
+            {renderCars()}
+            {renderLogs()}
+        </View>
     );
 });
 
 const styles = StyleSheet.create({
-    tile: {
+    laneContainer: {
         position: 'absolute',
-        width: TILE_SIZE + 1, // Slight overlap to prevent gaps
-        height: TILE_SIZE + 1,
-        // Transformations for simple "top down" grid if we were doing that, 
-        // but for isometric usually we just position them. 
-        // The "Player" is rotated? No, the world is just viewed at an angle.
-        // If we use true 2D isometric art (diamonds), we would use an Image or SVG.
-        // For CSS 3D transforms, we'd rotate the parent.
-
-        // Minimalist: Just squares positioned isometrically?
-        // If we just position X/Y as calculated, it looks like a scattered grid unless the shape is right.
-        // Standard isometric tile is a diamond (rotate 45deg, scale Y by 0.5).
-        transform: [
-            { scaleY: 0.5 },
-            { rotate: '45deg' }
-        ]
+        left: 0,
+        width: '100%',
+        height: TILE_SIZE * 0.8,
+    },
+    strip: {
+        position: 'absolute',
+        top: 0,
+        left: -1500, // Extend massively off-screen
+        width: 4000,
+        height: '100%',
+        borderBottomWidth: TILE_SIZE * 0.15, // Creates the 3D depth block feel!
+    },
+    objectBase: {
+        position: 'absolute',
+        width: TILE_SIZE * 0.8,
+        height: TILE_SIZE * 0.8,
+        zIndex: 5,
+        borderRadius: 3,
+    },
+    objectTop: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: '100%',
+        height: TILE_SIZE * 0.45,
+        borderTopLeftRadius: 3,
+        borderTopRightRadius: 3,
+    },
+    treeTrunk: {
+        position: 'absolute',
+        bottom: 0,
+        left: '35%',
+        width: '30%',
+        height: '40%',
+        backgroundColor: '#5C4033',
+        borderRadius: 2,
+    },
+    roadMarkingsContainer: {
+        position: 'absolute',
+        top: -2, // Exactly on the seam between lanes
+        left: -1500,
+        width: 4000,
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        paddingHorizontal: 20,
+        zIndex: 20, // Sit on top of the curb/strip
+    },
+    roadMarking: {
+        width: TILE_SIZE * 0.3,
+        height: 3,
+        backgroundColor: 'rgba(255, 255, 255, 0.3)',
+        borderRadius: 1,
+    },
+    rippleContainer: {
+        position: 'absolute',
+        top: 0,
+        left: -1000,
+        width: 3000,
+        height: '100%',
+        flexDirection: 'row',
+        justifyContent: 'space-around',
+        alignItems: 'center',
+    },
+    ripple: {
+        width: TILE_SIZE * 0.8,
+        height: 2,
+        backgroundColor: 'rgba(255, 255, 255, 0.1)',
+        borderRadius: 1,
     }
 });
