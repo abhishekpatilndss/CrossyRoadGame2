@@ -9,24 +9,29 @@ import Animated, {
     withTiming,
     useAnimatedReaction,
     runOnJS,
+    withDelay,
+    cancelAnimation,
+    SharedValue,
+    Easing,
 } from 'react-native-reanimated';
 import { Player } from './Player';
 import { Lane } from './Lane';
 import { gridToScreen } from '../utils/projection';
 import { useGameStore } from '../store/gameStore';
-import { TILE_SIZE, ISO_SCALE_Y } from '../constants/game';
+import { TILE_SIZE, ISO_SCALE_Y, GRID_WIDTH } from '../constants/game';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
+const ScoreDisplay = React.memo(() => {
+    const score = useGameStore((state) => state.score);
+    return <Text style={styles.score}>{score}</Text>;
+});
+
 export const Game = () => {
-    // 1. Consolidated Store subscriptions
     const {
         movePlayer,
-        score,
         mapLanes,
-        playerPos,
         status,
-        ridingLogId,
         resetGame,
         setGameOver,
         tick,
@@ -34,17 +39,13 @@ export const Game = () => {
         startGame,
     } = useGameStore(useShallow((state) => ({
         movePlayer: state.movePlayer,
-        score: state.score,
         mapLanes: state.mapLanes,
-        playerPos: state.playerPos,
         status: state.status,
-        ridingLogId: state.ridingLogId,
         resetGame: state.resetGame,
         setGameOver: state.setGameOver,
         tick: state.tick,
         handleTap: state.handleTap,
         startGame: state.startGame,
-        // Removed cameraScrollY from here to prevent re-renders on every tick
     })));
 
     const scrollValue = useSharedValue(useGameStore.getState().cameraScrollY);
@@ -54,6 +55,9 @@ export const Game = () => {
         const unsubscribe = useGameStore.subscribe(
             (state) => {
                 scrollValue.value = state.cameraScrollY;
+                // Sync grid values without re-rendering Game
+                playerGridX.value = state.playerPos.x;
+                playerGridY.value = state.playerPos.y;
             }
         );
         return unsubscribe;
@@ -64,20 +68,47 @@ export const Game = () => {
 
     const cameraX = useSharedValue(0);
     const cameraY = useSharedValue(0);
+    const playerGridX = useSharedValue(useGameStore.getState().playerPos.x);
+    const playerGridY = useSharedValue(useGameStore.getState().playerPos.y);
+    const playerOffsetX = useSharedValue(useGameStore.getState().playerOffsetX);
+    const sharedRidingId = useSharedValue<string | null>(null); // UI-thread master for riding state
     const safeGracePeriod = useSharedValue(0);
+    const isJumping = useSharedValue(0);
 
-    // 3. Continuous Drowning Check
+    // Initial values from store (one-time on mount or status change)
+    const initialPos = useRef(useGameStore.getState().playerPos).current;
+    if (playerGridX.value === 0 && playerGridY.value === 0 && initialPos.y !== 0) {
+        playerGridX.value = initialPos.x;
+        playerGridY.value = initialPos.y;
+    }
+
+    // 3. Continuous Drowning & Screen-Off Check
     useAnimatedReaction(
         () => ({
-            py: playerPos.y,
-            rid: ridingLogId,
+            py: playerGridY.value,
+            rid: sharedRidingId.value, // Use UI-thread state
             st: status as string,
-            safe: safeGracePeriod.value
+            safe: safeGracePeriod.value,
+            px: playerGridX.value,
+            ox: playerOffsetX.value
         }),
-        (cur: { py: number, rid: string | null, st: string, safe: number }) => {
+        (cur) => {
             if (cur.st === 'PLAYING' && cur.safe === 0) {
+                // visual X position
+                const totalX = (cur.px * TILE_SIZE) + cur.ox;
+                const isOffScreenX = totalX < -TILE_SIZE || totalX > SCREEN_WIDTH;
+
                 const lane = mapLanes.find(l => l.index === cur.py);
-                if (lane && lane.type === 'river' && cur.rid === null) {
+
+                // If in river and not riding -> Drown
+                // If riding but off screen -> Die
+                if (lane && lane.type === 'river') {
+                    if (cur.rid === null || isOffScreenX) {
+                        runOnJS(setGameOver)();
+                    }
+                } else if (isOffScreenX && cur.rid !== null) {
+                    // Even on non-river lanes, if riding, check if off-screen? 
+                    // (Actually logs/cars only in specific lanes, but safe to check)
                     runOnJS(setGameOver)();
                 }
             }
@@ -85,21 +116,22 @@ export const Game = () => {
         [mapLanes, setGameOver]
     );
 
-    // 4. Camera and Grace Period management
-    useEffect(() => {
-        const targetPos = gridToScreen(playerPos.x, playerPos.y);
+    // 4. Camera management (Vertical follows jumps, Horizontal follows riding)
+    useAnimatedReaction(
+        () => ({
+            gx: playerGridX.value,
+            gy: playerGridY.value,
+            ox: playerOffsetX.value,
+        }),
+        (cur) => {
+            const screenPos = gridToScreen(cur.gx, cur.gy);
+            const totalX = screenPos.x + cur.ox;
 
-        // Ultra-responsive follow for snappy feel
-        cameraX.value = withSpring(targetPos.x, { damping: 30, stiffness: 200 });
-        cameraY.value = withSpring(targetPos.y, { damping: 30, stiffness: 200 });
-
-        safeGracePeriod.value = 1;
-        const timer = setTimeout(() => {
-            safeGracePeriod.value = 0;
-        }, 80);
-
-        return () => clearTimeout(timer);
-    }, [playerPos.x, playerPos.y]);
+            cameraX.value = withSpring(totalX, { damping: 30, stiffness: 200 });
+            cameraY.value = withSpring(screenPos.y, { damping: 30, stiffness: 200 });
+        },
+        [playerGridX, playerGridY, playerOffsetX]
+    );
 
     // 5. Game Clock / Tick
     useEffect(() => {
@@ -125,34 +157,81 @@ export const Game = () => {
     }, [SCREEN_WIDTH, COMP_SCREEN_HEIGHT]);
 
     // Gestures
-    const isMoving = useRef(false);
+    const isGestureProcessing = useSharedValue(false);
 
     const pan = Gesture.Pan()
-        .runOnJS(true)
         .onStart(() => {
-            isMoving.current = false;
+            isGestureProcessing.value = false;
         })
         .onUpdate((e) => {
-            if (isMoving.current) return;
+            'worklet';
+            if (isGestureProcessing.value) return;
             const { translationX, translationY } = e;
-            const threshold = 10;
+            const threshold = 15;
 
             if (Math.abs(translationX) > threshold || Math.abs(translationY) > threshold) {
-                isMoving.current = true;
+                isGestureProcessing.value = true;
                 if (Math.abs(translationX) > Math.abs(translationY)) {
-                    translationX > 0 ? movePlayer('RIGHT') : movePlayer('LEFT');
+                    const dir = translationX > 0 ? 'RIGHT' : 'LEFT';
+                    // Instant optimistic move on UI thread
+                    if (dir === 'LEFT' && playerGridX.value > 0) playerGridX.value -= 1;
+                    if (dir === 'RIGHT' && playerGridX.value < GRID_WIDTH - 1) playerGridX.value += 1;
+
+                    // Smooth slide back to center during jump
+                    isJumping.value = 1;
+                    playerOffsetX.value = withTiming(0, {
+                        duration: 150,
+                        easing: Easing.out(Easing.quad)
+                    });
+                    isJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+
+                    runOnJS(movePlayer)(dir);
                 } else {
-                    translationY > 0 ? movePlayer('DOWN') : movePlayer('UP');
+                    const dir = translationY > 0 ? 'DOWN' : 'UP';
+                    // Instant optimistic move on UI thread (Y only goes up/forward usually, but handle both)
+                    if (dir === 'UP') playerGridY.value += 1;
+                    if (dir === 'DOWN' && playerGridY.value > 0) playerGridY.value -= 1;
+
+                    // Smooth slide back to center during jump
+                    isJumping.value = 1;
+                    playerOffsetX.value = withTiming(0, {
+                        duration: 150,
+                        easing: Easing.out(Easing.quad)
+                    });
+                    isJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+
+                    // Instant UI-thread grace period
+                    sharedRidingId.value = null;
+                    safeGracePeriod.value = 1;
+                    safeGracePeriod.value = withDelay(250, withTiming(0, { duration: 0 }));
+
+                    runOnJS(movePlayer)(dir);
                 }
             }
         });
 
     const tap = Gesture.Tap()
-        .runOnJS(true)
         .onEnd(() => {
+            'worklet';
             // Only trigger tap if we haven't already processed a move via pan
-            if (!isMoving.current) {
-                handleTap();
+            if (!isGestureProcessing.value) {
+                // Instant optimistic move on UI thread
+                playerGridY.value += 1;
+
+                // Smooth slide back to center during jump
+                isJumping.value = 1;
+                playerOffsetX.value = withTiming(0, {
+                    duration: 150,
+                    easing: Easing.out(Easing.quad)
+                });
+                isJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+
+                // Instant UI-thread grace period
+                sharedRidingId.value = null;
+                safeGracePeriod.value = 1;
+                safeGracePeriod.value = withDelay(250, withTiming(0, { duration: 0 }));
+
+                runOnJS(handleTap)();
             }
         });
 
@@ -163,7 +242,7 @@ export const Game = () => {
         <GestureHandlerRootView style={styles.container}>
             <GestureDetector gesture={composedGesture}>
                 <View style={styles.gameArea}>
-                    <Text style={styles.score}>{score}</Text>
+                    <ScoreDisplay />
 
                     <Animated.View style={[styles.world, worldStyle]}>
                         {mapLanes.map((lane, i) => {
@@ -177,13 +256,21 @@ export const Game = () => {
                                     speed={lane.speed}
                                     direction={lane.direction}
                                     status={status}
-                                    playerY={playerPos.y}
-                                    playerX={playerPos.x}
-                                    hasRoadAbove={hasRoadAbove}
+                                    playerGridX={playerGridX}
+                                    playerGridY={playerGridY}
+                                    playerOffsetX={playerOffsetX}
+                                    sharedRidingId={sharedRidingId}
+                                    isJumping={isJumping}
+                                    safeGracePeriod={safeGracePeriod}
+                                    hasRoadAbove={lane.type === 'road' && i < mapLanes.length - 1 && mapLanes[i + 1].type === 'road'}
                                 />
                             );
                         })}
-                        <Player />
+                        <Player
+                            playerOffsetX={playerOffsetX}
+                            gridXValue={playerGridX}
+                            gridYValue={playerGridY}
+                        />
                     </Animated.View>
 
                     {status === 'IDLE' && (
@@ -198,7 +285,7 @@ export const Game = () => {
                     {status === 'GAME_OVER' && (
                         <View style={styles.gameOverOverlay}>
                             <Text style={styles.gameOverText}>GAME OVER</Text>
-                            <Text style={styles.finalScoreText}>Score: {score}</Text>
+                            <Text style={styles.finalScoreText}>Score: {useGameStore.getState().score}</Text>
                             <TouchableOpacity style={styles.restartButton} onPress={resetGame}>
                                 <Text style={styles.restartText}>TAP TO RESTART</Text>
                             </TouchableOpacity>

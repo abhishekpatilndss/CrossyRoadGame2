@@ -1,13 +1,17 @@
 import { StyleSheet, View } from 'react-native';
-import { TILE_SIZE, GRID_WIDTH } from '../constants/game';
+import { TILE_SIZE, GRID_WIDTH, LANE_HEIGHT } from '../constants/game';
 import Animated, {
     useSharedValue,
     useAnimatedStyle,
+    useDerivedValue,
+    withSpring,
     withRepeat,
     withTiming,
     useAnimatedReaction,
     runOnJS,
     cancelAnimation,
+    SharedValue,
+    Easing,
 } from 'react-native-reanimated';
 import { useGameStore } from '../store/gameStore';
 import React, { useEffect, useMemo } from 'react';
@@ -20,32 +24,28 @@ type Props = {
     speed?: number;
     delay?: number;
     status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
-    playerX: number;
-    playerY: number;
+    playerGridX: SharedValue<number>;
+    playerGridY: SharedValue<number>;
+    playerOffsetX: SharedValue<number>;
+    sharedRidingId: SharedValue<string | null>;
+    isJumping: SharedValue<number>;
+    safeGracePeriod: SharedValue<number>;
 };
 
-export const Log: React.FC<Props> = ({
-    id,
-    type,
-    laneIndex,
-    direction,
-    speed = 6000,
-    delay = 0,
-    status,
-    playerX,
-    playerY,
-}) => {
-    const ridingLogId = useGameStore((state) => state.ridingLogId);
+export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, status, playerGridX, playerGridY, playerOffsetX, sharedRidingId, isJumping, safeGracePeriod }: Props) => {
     const setPlayerOffsetX = useGameStore((state) => state.setPlayerOffsetX);
     const setRidingLogId = useGameStore((state) => state.setRidingLogId);
 
-    const startGridX = useMemo(() => (direction === 'RIGHT' ? -5 : GRID_WIDTH + 5), [direction]);
-    const endGridX = useMemo(() => (direction === 'RIGHT' ? GRID_WIDTH + 5 : -5), [direction]);
-
-    const startX = useMemo(() => startGridX * TILE_SIZE, [startGridX]);
-    const endX = useMemo(() => endGridX * TILE_SIZE, [endGridX]);
+    const startX = direction === 'RIGHT' ? -TILE_SIZE * 3 : GRID_WIDTH * TILE_SIZE;
+    const endX = direction === 'RIGHT' ? GRID_WIDTH * TILE_SIZE : -TILE_SIZE * 3;
 
     const translateX = useSharedValue(startX);
+    const landingLogX = useSharedValue(0);
+
+    // Track movePlayer manually because sharedRidingId prop might update too late across component boundaries
+    const lastX = useSharedValue(playerGridX.value);
+    const lastY = useSharedValue(playerGridY.value);
+    const lastJumping = useSharedValue(isJumping.value);
 
     useEffect(() => {
         if (status === 'GAME_OVER') {
@@ -67,42 +67,102 @@ export const Log: React.FC<Props> = ({
         return () => clearTimeout(timeoutId);
     }, [startX, endX, speed, delay, status]);
 
-    // Continuous hit-box collision check on UI thread!
     useAnimatedReaction(
         () => ({
             tx: translateX.value,
-            rid: ridingLogId
+            rid: sharedRidingId.value,
+            px: playerGridX.value,
+            py: playerGridY.value,
+            jump: isJumping.value,
         }),
         (cur) => {
-            const { tx: currentX, rid: currentRidingId } = cur;
-            if (status === 'PLAYING' && laneIndex === playerY) {
-                const playerBaseX = playerX * TILE_SIZE;
+            const { tx: currentX, rid: currentRidingId, px: currentPlayerX, py: currentPlayerY, jump: jumping } = cur;
+            const isThisLog = currentRidingId === id;
+
+            const isHitTargetLane = (status === 'PLAYING' && laneIndex === currentPlayerY);
+            const justLanded = (jumping === 0 && lastJumping.value === 1);
+
+            // Re-sync logic if player moved grid position while on this log
+            // OR if they just finished a jump (ensures they land centered on the log slot)
+            if (isThisLog && (currentPlayerX !== lastX.value || currentPlayerY !== lastY.value || justLanded)) {
+                landingLogX.value = currentX;
+            }
+
+            if (currentPlayerY !== lastY.value) {
+                if (isThisLog) {
+                    sharedRidingId.value = null;
+                    runOnJS(setRidingLogId)(null);
+                }
+                lastY.value = currentPlayerY;
+            }
+            lastX.value = currentPlayerX;
+            lastJumping.value = jumping;
+
+            // CRITICAL: Jumping players shouldn't "catch" a log till they land
+            if (isHitTargetLane && jumping === 0) {
                 const logWidth = type === 'log' ? TILE_SIZE * 2.5 : TILE_SIZE * 0.9;
-
-                // For lilypads, we want a tighter hit-box
-                const hitThreshold = type === 'log' ? logWidth * 0.45 : logWidth * 0.4;
-
-                // Relative center of log vs center of player
                 const logCenter = currentX + logWidth / 2;
-                const playerCenter = playerBaseX + TILE_SIZE / 2;
 
+                // Player's visual center X based on grid coordinates + CURRENT offset
+                const playerVisualX = (currentPlayerX * TILE_SIZE) + playerOffsetX.value;
+                const playerCenter = playerVisualX + TILE_SIZE / 2;
+
+                // Hit detection logic: Broaden slightly for "Snap-to-Log" feel
+                // In Crossy Road, you can land on the edge and still ride.
+                const hitThreshold = (logWidth / 2) + (TILE_SIZE * 0.6);
                 const isHit = Math.abs(logCenter - playerCenter) < hitThreshold;
 
                 if (isHit) {
-                    // Calculate movement and update global offset
-                    const movement = currentX - startX;
-                    runOnJS(setPlayerOffsetX)(movement);
-
-                    if (currentRidingId !== id) {
+                    if (!isThisLog) {
+                        // Capture the log's position at the moment of landing
+                        const initialLandingX = currentX;
+                        sharedRidingId.value = id;
                         runOnJS(setRidingLogId)(id);
+
+                        // SLOT SNAPPING: Find the closest "sitting" spot on the log
+                        const logWidth = type === 'log' ? TILE_SIZE * 2.5 : TILE_SIZE * 0.9;
+
+                        // Player X relative to log START
+                        const playerPosOnLog = playerCenter - currentX;
+                        // Player offset relative to log CENTER
+                        const impactOffset = playerPosOnLog - logWidth / 2;
+
+                        // Slots relative to log center
+                        const slots = type === 'log' ? [-TILE_SIZE * 0.5, TILE_SIZE * 0.5] : [0];
+
+                        let bestSlot = slots[0];
+                        let minDiff = Math.abs(impactOffset - bestSlot);
+
+                        for (let s of slots) {
+                            const d = Math.abs(impactOffset - s);
+                            if (d < minDiff) {
+                                minDiff = d;
+                                bestSlot = s;
+                            }
+                        }
+
+                        // Perfect anchor for this slot
+                        const targetAnchor = initialLandingX - bestSlot;
+
+                        // SETTLING ANIMATION: Animate the ANCHOR so the player slides into the slot
+                        landingLogX.value = initialLandingX;
+                        landingLogX.value = withTiming(targetAnchor, {
+                            duration: 250,
+                            easing: Easing.out(Easing.quad)
+                        });
                     }
-                } else if (currentRidingId === id) {
+
+                    // Sticky logic: update offset relative to animated anchor
+                    playerOffsetX.value = currentX - landingLogX.value;
+
+                } else if (isThisLog) {
                     // Just walked off this specific log
+                    sharedRidingId.value = null;
                     runOnJS(setRidingLogId)(null);
                 }
             }
         },
-        [playerX, playerY, status, laneIndex, startX, id, ridingLogId]
+        [playerGridX, playerGridY, playerOffsetX, sharedRidingId, isJumping, safeGracePeriod, id, status, laneIndex]
     );
 
     const animatedStyle = useAnimatedStyle(() => ({
@@ -117,7 +177,7 @@ export const Log: React.FC<Props> = ({
                 type === 'log' ? styles.log : styles.lilypad,
                 {
                     left: 0,
-                    bottom: TILE_SIZE * (type === 'log' ? 0.1 : 0.05),
+                    bottom: LANE_HEIGHT * (type === 'log' ? 0.1 : 0.05),
                     zIndex: 8,
                 },
                 animatedStyle,
@@ -139,7 +199,7 @@ const styles = StyleSheet.create({
     log: {
         position: 'absolute',
         width: TILE_SIZE * 2.5,
-        height: TILE_SIZE * 0.7,
+        height: LANE_HEIGHT * 0.7,
         backgroundColor: '#8B4513',
         borderRadius: 8,
         borderWidth: 2,
@@ -156,7 +216,7 @@ const styles = StyleSheet.create({
     lilypad: {
         position: 'absolute',
         width: TILE_SIZE * 0.85,
-        height: TILE_SIZE * 0.7,
+        height: LANE_HEIGHT * 0.7,
         backgroundColor: '#2E8B57', // Sea Green
         borderRadius: TILE_SIZE * 0.4,
         borderWidth: 2,

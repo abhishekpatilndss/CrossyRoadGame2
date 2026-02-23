@@ -1,9 +1,10 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
+import { SharedValue } from 'react-native-reanimated';
 import { LaneObject } from '../utils/mapGeneration';
 // Note: projection.ts madhun gridToScreen yet ahe
 import { gridToScreen } from '../utils/projection';
-import { TILE_SIZE, GRID_WIDTH } from '../constants/game';
+import { TILE_SIZE, GRID_WIDTH, LANE_HEIGHT } from '../constants/game';
 import { Car } from './Car';
 import { Log } from './Log';
 
@@ -35,12 +36,16 @@ interface LaneProps {
     speed?: number;
     direction?: 'LEFT' | 'RIGHT';
     status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
-    playerX: number;
-    playerY: number;
+    playerGridX: SharedValue<number>;
+    playerGridY: SharedValue<number>;
+    playerOffsetX: SharedValue<number>;
+    sharedRidingId: SharedValue<string | null>;
+    isJumping: SharedValue<number>;
+    safeGracePeriod: SharedValue<number>;
     hasRoadAbove?: boolean;
 }
 
-export const Lane = React.memo(({ type, index, objects, speed, direction, status, playerX, playerY, hasRoadAbove }: LaneProps) => {
+export const Lane = React.memo(({ type, index, objects, speed, direction, status, playerGridX, playerGridY, playerOffsetX, sharedRidingId, isJumping, safeGracePeriod, hasRoadAbove }: LaneProps) => {
 
     const pos = gridToScreen(0, index);
 
@@ -92,8 +97,8 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={0}
                     status={status}
-                    playerX={playerX}
-                    playerY={playerY}
+                    playerGridX={playerGridX}
+                    playerGridY={playerGridY}
                 />
                 <Car
                     key={`car-${index}-2`}
@@ -103,8 +108,8 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={spd * 0.45}
                     status={status}
-                    playerX={playerX}
-                    playerY={playerY}
+                    playerGridX={playerGridX}
+                    playerGridY={playerGridY}
                 />
             </>
         );
@@ -130,8 +135,12 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={0}
                     status={status}
-                    playerX={playerX}
-                    playerY={playerY}
+                    playerGridX={playerGridX}
+                    playerGridY={playerGridY}
+                    playerOffsetX={playerOffsetX}
+                    sharedRidingId={sharedRidingId}
+                    isJumping={isJumping}
+                    safeGracePeriod={safeGracePeriod}
                 />
                 <Log
                     key={`log-${index}-2`}
@@ -142,8 +151,12 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={spd * 0.5}
                     status={status}
-                    playerX={playerX}
-                    playerY={playerY}
+                    playerGridX={playerGridX}
+                    playerGridY={playerGridY}
+                    playerOffsetX={playerOffsetX}
+                    sharedRidingId={sharedRidingId}
+                    isJumping={isJumping}
+                    safeGracePeriod={safeGracePeriod}
                 />
                 {isLilypadLane && (
                     <Log
@@ -155,8 +168,12 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                         speed={spd}
                         delay={spd * 0.25}
                         status={status}
-                        playerX={playerX}
-                        playerY={playerY}
+                        playerGridX={playerGridX}
+                        playerGridY={playerGridY}
+                        playerOffsetX={playerOffsetX}
+                        sharedRidingId={sharedRidingId}
+                        isJumping={isJumping}
+                        safeGracePeriod={safeGracePeriod}
                     />
                 )}
             </>
@@ -188,7 +205,7 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
     };
 
     return (
-        <View style={[styles.laneContainer, { zIndex: 1000 - index, top: pos.y }]}>
+        <View style={[styles.laneContainer, { zIndex: (1000 - index) * 10, top: pos.y }]}>
             {/* The infinite Voxel strip with a 3D curb */}
             <View style={[
                 styles.strip,
@@ -211,7 +228,7 @@ const styles = StyleSheet.create({
         position: 'absolute',
         left: 0,
         width: '100%',
-        height: TILE_SIZE * 0.8,
+        height: LANE_HEIGHT,
     },
     strip: {
         position: 'absolute',
@@ -224,7 +241,7 @@ const styles = StyleSheet.create({
     objectBase: {
         position: 'absolute',
         width: TILE_SIZE * 0.8,
-        height: TILE_SIZE * 0.8,
+        height: LANE_HEIGHT * 0.8,
         zIndex: 5,
         borderRadius: 3,
     },

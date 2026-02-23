@@ -1,4 +1,4 @@
-import { TILE_SIZE, ISO_SCALE_X, ISO_SCALE_Y, SCREEN_WIDTH } from '../constants/game';
+import { TILE_SIZE, ISO_SCALE_X, ISO_SCALE_Y, SCREEN_WIDTH, LANE_HEIGHT } from '../constants/game';
 
 interface Point {
     x: number;
@@ -12,7 +12,7 @@ interface Point {
 export const gridToScreen = (gridX: number, gridY: number): Point => {
     'worklet';
     const tileWidth = TILE_SIZE;
-    const tileHeight = TILE_SIZE * 0.8; // Visual depth of a row
+    const tileHeight = LANE_HEIGHT; // Updated to use the new constant
 
     const x = gridX * tileWidth;
     const y = -gridY * tileHeight;

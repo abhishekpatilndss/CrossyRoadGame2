@@ -1,6 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 import { gridToScreen } from '../utils/projection';
-import { TILE_SIZE, GRID_WIDTH } from '../constants/game';
+import { TILE_SIZE, GRID_WIDTH, LANE_HEIGHT } from '../constants/game';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -9,6 +9,7 @@ import Animated, {
   useAnimatedReaction,
   runOnJS,
   cancelAnimation,
+  SharedValue,
 } from 'react-native-reanimated';
 import { useGameStore } from '../store/gameStore';
 import React, { useEffect } from 'react';
@@ -20,8 +21,8 @@ type Props = {
   speed?: number;
   delay?: number;
   status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
-  playerX: number;
-  playerY: number;
+  playerGridX: SharedValue<number>;
+  playerGridY: SharedValue<number>;
   id?: string;
 };
 
@@ -31,8 +32,8 @@ export const Car: React.FC<Props> = ({
   speed = 4500,
   delay = 0,
   status,
-  playerX,
-  playerY,
+  playerGridX,
+  playerGridY,
 }) => {
   const setGameOver = useGameStore((state) => state.setGameOver);
 
@@ -70,20 +71,24 @@ export const Car: React.FC<Props> = ({
 
   // Continuous hit-box collision check on UI thread!
   useAnimatedReaction(
-    () => translateX.value,
-    (currentX) => {
+    () => ({
+      tx: translateX.value,
+      px: playerGridX.value,
+      py: playerGridY.value,
+    }),
+    (current) => {
       // Only check collision if playing and player is physically standing on this car's lane
-      if (status === 'PLAYING' && laneIndex === playerY) {
+      if (status === 'PLAYING' && laneIndex === current.py) {
         // Player's visual center X based on grid coordinates
-        const playerPixelX = playerX * TILE_SIZE;
+        const playerPixelX = current.px * TILE_SIZE;
 
         // Increased sensitivity: Trigger Game Over as soon as car and player visual boxes touch
-        if (Math.abs(currentX - playerPixelX) < TILE_SIZE * 0.82) {
+        if (Math.abs(translateX.value - playerPixelX) < TILE_SIZE * 0.82) {
           runOnJS(setGameOver)();
         }
       }
     },
-    [playerX, playerY, status, laneIndex, setGameOver] // Re-evaluate if player moves or game ends
+    [status, laneIndex, setGameOver] // No longer depends on playerX/playerY props
   );
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -100,7 +105,7 @@ export const Car: React.FC<Props> = ({
         styles.car,
         {
           left: 0,
-          bottom: TILE_SIZE * 0.15, // Sits correctly on the new 3D Voxel curb parent
+          bottom: LANE_HEIGHT * 0.15, // Sits correctly on the new 3D Voxel curb parent
           zIndex: 10,
         },
         animatedStyle,
@@ -122,7 +127,7 @@ const styles = StyleSheet.create({
   car: {
     position: 'absolute',
     width: TILE_SIZE * 0.9,
-    height: TILE_SIZE * 0.6,
+    height: LANE_HEIGHT * 0.6,
     backgroundColor: '#ff4d4d',
     borderRadius: 6,
     borderWidth: 2,
@@ -132,7 +137,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 4,
     width: 10,
-    height: TILE_SIZE * 0.6 - 12,
+    height: LANE_HEIGHT * 0.6 - 12,
     backgroundColor: '#87CEEB',
     borderRadius: 2,
     borderWidth: 1,

@@ -124,12 +124,14 @@ export const useGameStore = create<GameState>((set) => ({
             newMapLanes.shift();
         }
 
+        const lanesChanged = (newMapLanes.length !== state.mapLanes.length) || (newMapLanes[0] !== state.mapLanes[0]);
+
         return {
             playerPos: { x: newX, y: newY },
             playerOffsetX: newOffsetX,
             ridingLogId: newRidingLogId,
             score: newScore,
-            mapLanes: newMapLanes,
+            mapLanes: lanesChanged ? newMapLanes : state.mapLanes,
             playerDir: newDir,
             lastMoveTimestamp: now,
         };
