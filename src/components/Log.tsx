@@ -24,15 +24,15 @@ type Props = {
     speed?: number;
     delay?: number;
     status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
-    playerGridX: SharedValue<number>;
-    playerGridY: SharedValue<number>;
+    posX: SharedValue<number>;
+    posY: SharedValue<number>;
     playerOffsetX: SharedValue<number>;
     sharedRidingId: SharedValue<string | null>;
-    isJumping: SharedValue<number>;
+    playerJumping: SharedValue<number>;
     safeGracePeriod: SharedValue<number>;
 };
 
-export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, status, playerGridX, playerGridY, playerOffsetX, sharedRidingId, isJumping, safeGracePeriod }: Props) => {
+export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, status, posX, posY, playerOffsetX, sharedRidingId, playerJumping, safeGracePeriod }: Props) => {
     const setPlayerOffsetX = useGameStore((state) => state.setPlayerOffsetX);
     const setRidingLogId = useGameStore((state) => state.setRidingLogId);
 
@@ -43,9 +43,9 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
     const landingLogX = useSharedValue(0);
 
     // Track movePlayer manually because sharedRidingId prop might update too late across component boundaries
-    const lastX = useSharedValue(playerGridX.value);
-    const lastY = useSharedValue(playerGridY.value);
-    const lastJumping = useSharedValue(isJumping.value);
+    const lastX = useSharedValue(posX.value);
+    const lastY = useSharedValue(posY.value);
+    const lastJumping = useSharedValue(playerJumping.value);
 
     useEffect(() => {
         if (status === 'GAME_OVER') {
@@ -58,7 +58,10 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
 
         const timeoutId = setTimeout(() => {
             translateX.value = withRepeat(
-                withTiming(endX, { duration: speed }),
+                withTiming(endX, {
+                    duration: speed,
+                    easing: Easing.linear
+                }),
                 -1,
                 false
             );
@@ -71,35 +74,33 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
         () => ({
             tx: translateX.value,
             rid: sharedRidingId.value,
-            px: playerGridX.value,
-            py: playerGridY.value,
-            jump: isJumping.value,
+            px: posX.value,
+            py: posY.value,
+            jump: playerJumping.value,
         }),
         (cur) => {
             const { tx: currentX, rid: currentRidingId, px: currentPlayerX, py: currentPlayerY, jump: jumping } = cur;
             const isThisLog = currentRidingId === id;
 
             const isHitTargetLane = (status === 'PLAYING' && laneIndex === currentPlayerY);
+
+            // OPTIMIZATION: If we are far away from this lane, don't run heavy logic
+            if (!isHitTargetLane && !isThisLog) return;
+
             const justLanded = (jumping === 0 && lastJumping.value === 1);
 
-            // Re-sync logic if player moved grid position while on this log
-            // OR if they just finished a jump (ensures they land centered on the log slot)
-            if (isThisLog && (currentPlayerX !== lastX.value || currentPlayerY !== lastY.value || justLanded)) {
-                landingLogX.value = currentX;
+            // If jumping ends and we're NOT in this log's lane anymore, detach.
+            if (isThisLog && justLanded && laneIndex !== currentPlayerY) {
+                sharedRidingId.value = null;
+                runOnJS(setRidingLogId)(null);
             }
 
-            if (currentPlayerY !== lastY.value) {
-                if (isThisLog) {
-                    sharedRidingId.value = null;
-                    runOnJS(setRidingLogId)(null);
-                }
-                lastY.value = currentPlayerY;
-            }
+            lastY.value = currentPlayerY;
             lastX.value = currentPlayerX;
             lastJumping.value = jumping;
 
-            // CRITICAL: Jumping players shouldn't "catch" a log till they land
-            if (isHitTargetLane && jumping === 0) {
+            // Hit detection logic: Even while jumping, we can "catch" the log's movement
+            if (isHitTargetLane) {
                 const logWidth = type === 'log' ? TILE_SIZE * 2.5 : TILE_SIZE * 0.9;
                 const logCenter = currentX + logWidth / 2;
 
@@ -107,9 +108,8 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
                 const playerVisualX = (currentPlayerX * TILE_SIZE) + playerOffsetX.value;
                 const playerCenter = playerVisualX + TILE_SIZE / 2;
 
-                // Hit detection logic: Broaden slightly for "Snap-to-Log" feel
-                // In Crossy Road, you can land on the edge and still ride.
-                const hitThreshold = (logWidth / 2) + (TILE_SIZE * 0.6);
+                // Hit detection logic: Tighten for Lilypads (0.4 tiles), Broaden for Logs (0.7 tiles)
+                const hitThreshold = (logWidth / 2) + (type === 'lilypad' ? TILE_SIZE * 0.4 : TILE_SIZE * 0.7);
                 const isHit = Math.abs(logCenter - playerCenter) < hitThreshold;
 
                 if (isHit) {
@@ -119,20 +119,48 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
                         sharedRidingId.value = id;
                         runOnJS(setRidingLogId)(id);
 
-                        // SLOT SNAPPING: Find the closest "sitting" spot on the log
-                        const logWidth = type === 'log' ? TILE_SIZE * 2.5 : TILE_SIZE * 0.9;
-
                         // Player X relative to log START
                         const playerPosOnLog = playerCenter - currentX;
                         // Player offset relative to log CENTER
                         const impactOffset = playerPosOnLog - logWidth / 2;
 
-                        // Slots relative to log center
-                        const slots = type === 'log' ? [-TILE_SIZE * 0.5, TILE_SIZE * 0.5] : [0];
+                        // If we are mid-air, just inherit the impact offset without snapping yet
+                        // This prevents sideways jerking in the air
+                        landingLogX.value = currentX - playerOffsetX.value;
+
+                        // If we land on a log we're already riding, OR if we just landed from a jump elsewhere
+                        if (jumping === 0) {
+                            // SLOT SNAPPING: Find the closest "sitting" spot on the log
+                            const slots = type === 'log' ? [-TILE_SIZE * 0.75, 0, TILE_SIZE * 0.75] : [0];
+                            let bestSlot = slots[0];
+                            let minDiff = Math.abs(impactOffset - bestSlot);
+                            for (let s of slots) {
+                                const d = Math.abs(impactOffset - s);
+                                if (d < minDiff) {
+                                    minDiff = d;
+                                    bestSlot = s;
+                                }
+                            }
+
+                            // GRID-STABLE ANCHOR: Calculate target anchor relative to grid, not moving X
+                            // landingLogX = playerGridPos - slotOffset
+                            // This ensures currentX - landingLogX === playerCenteredAtSlot
+                            const gridCenterX = (currentPlayerX * TILE_SIZE) + (TILE_SIZE / 2);
+                            const targetAnchor = gridCenterX - (logWidth / 2) - bestSlot;
+
+                            landingLogX.value = withTiming(targetAnchor, {
+                                duration: 250,
+                                easing: Easing.out(Easing.quad)
+                            });
+                        }
+                    } else if (justLanded) {
+                        // Resnap if we just landed on the log we're already riding
+                        const playerPosOnLog = playerCenter - currentX;
+                        const impactOffset = playerPosOnLog - (type === 'log' ? TILE_SIZE * 2.5 : TILE_SIZE * 0.9) / 2;
+                        const slots = type === 'log' ? [-TILE_SIZE * 0.75, 0, TILE_SIZE * 0.75] : [0];
 
                         let bestSlot = slots[0];
                         let minDiff = Math.abs(impactOffset - bestSlot);
-
                         for (let s of slots) {
                             const d = Math.abs(impactOffset - s);
                             if (d < minDiff) {
@@ -141,11 +169,9 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
                             }
                         }
 
-                        // Perfect anchor for this slot
-                        const targetAnchor = initialLandingX - bestSlot;
+                        const gridCenterX = (currentPlayerX * TILE_SIZE) + (TILE_SIZE / 2);
+                        const targetAnchor = gridCenterX - (logWidth / 2) - bestSlot;
 
-                        // SETTLING ANIMATION: Animate the ANCHOR so the player slides into the slot
-                        landingLogX.value = initialLandingX;
                         landingLogX.value = withTiming(targetAnchor, {
                             duration: 250,
                             easing: Easing.out(Easing.quad)
@@ -154,7 +180,6 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
 
                     // Sticky logic: update offset relative to animated anchor
                     playerOffsetX.value = currentX - landingLogX.value;
-
                 } else if (isThisLog) {
                     // Just walked off this specific log
                     sharedRidingId.value = null;
@@ -162,7 +187,7 @@ export const Log = ({ id, type, laneIndex, direction, speed = 6000, delay = 0, s
                 }
             }
         },
-        [playerGridX, playerGridY, playerOffsetX, sharedRidingId, isJumping, safeGracePeriod, id, status, laneIndex]
+        [posX, posY, playerOffsetX, sharedRidingId, playerJumping, safeGracePeriod, id, status, laneIndex]
     );
 
     const animatedStyle = useAnimatedStyle(() => ({

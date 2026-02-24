@@ -56,8 +56,8 @@ export const Game = () => {
             (state) => {
                 scrollValue.value = state.cameraScrollY;
                 // Sync grid values without re-rendering Game
-                playerGridX.value = state.playerPos.x;
-                playerGridY.value = state.playerPos.y;
+                posX.value = state.playerPos.x;
+                posY.value = state.playerPos.y;
             }
         );
         return unsubscribe;
@@ -68,28 +68,28 @@ export const Game = () => {
 
     const cameraX = useSharedValue(0);
     const cameraY = useSharedValue(0);
-    const playerGridX = useSharedValue(useGameStore.getState().playerPos.x);
-    const playerGridY = useSharedValue(useGameStore.getState().playerPos.y);
+    const posX = useSharedValue(useGameStore.getState().playerPos.x);
+    const posY = useSharedValue(useGameStore.getState().playerPos.y);
     const playerOffsetX = useSharedValue(useGameStore.getState().playerOffsetX);
     const sharedRidingId = useSharedValue<string | null>(null); // UI-thread master for riding state
     const safeGracePeriod = useSharedValue(0);
-    const isJumping = useSharedValue(0);
+    const playerJumping = useSharedValue(0);
 
     // Initial values from store (one-time on mount or status change)
     const initialPos = useRef(useGameStore.getState().playerPos).current;
-    if (playerGridX.value === 0 && playerGridY.value === 0 && initialPos.y !== 0) {
-        playerGridX.value = initialPos.x;
-        playerGridY.value = initialPos.y;
+    if (posX.value === 0 && posY.value === 0 && initialPos.y !== 0) {
+        posX.value = initialPos.x;
+        posY.value = initialPos.y;
     }
 
     // 3. Continuous Drowning & Screen-Off Check
     useAnimatedReaction(
         () => ({
-            py: playerGridY.value,
+            py: posY.value,
             rid: sharedRidingId.value, // Use UI-thread state
             st: status as string,
             safe: safeGracePeriod.value,
-            px: playerGridX.value,
+            px: posX.value,
             ox: playerOffsetX.value
         }),
         (cur) => {
@@ -119,8 +119,8 @@ export const Game = () => {
     // 4. Camera management (Vertical follows jumps, Horizontal follows riding)
     useAnimatedReaction(
         () => ({
-            gx: playerGridX.value,
-            gy: playerGridY.value,
+            gx: posX.value,
+            gy: posY.value,
             ox: playerOffsetX.value,
         }),
         (cur) => {
@@ -130,7 +130,7 @@ export const Game = () => {
             cameraX.value = withSpring(totalX, { damping: 30, stiffness: 200 });
             cameraY.value = withSpring(screenPos.y, { damping: 30, stiffness: 200 });
         },
-        [playerGridX, playerGridY, playerOffsetX]
+        [posX, posY, playerOffsetX]
     );
 
     // 5. Game Clock / Tick
@@ -174,34 +174,31 @@ export const Game = () => {
                 if (Math.abs(translationX) > Math.abs(translationY)) {
                     const dir = translationX > 0 ? 'RIGHT' : 'LEFT';
                     // Instant optimistic move on UI thread
-                    if (dir === 'LEFT' && playerGridX.value > 0) playerGridX.value -= 1;
-                    if (dir === 'RIGHT' && playerGridX.value < GRID_WIDTH - 1) playerGridX.value += 1;
+                    if (dir === 'LEFT' && posX.value > 0) {
+                        posX.value -= 1;
+                        playerOffsetX.value += TILE_SIZE;
+                    }
+                    if (dir === 'RIGHT' && posX.value < GRID_WIDTH - 1) {
+                        posX.value += 1;
+                        playerOffsetX.value -= TILE_SIZE;
+                    }
 
-                    // Smooth slide back to center during jump
-                    isJumping.value = 1;
-                    playerOffsetX.value = withTiming(0, {
-                        duration: 150,
-                        easing: Easing.out(Easing.quad)
-                    });
-                    isJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+                    // Smooth jump state management (Log/Lane will handle offset)
+                    playerJumping.value = 1;
+                    playerJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
 
                     runOnJS(movePlayer)(dir);
                 } else {
                     const dir = translationY > 0 ? 'DOWN' : 'UP';
                     // Instant optimistic move on UI thread (Y only goes up/forward usually, but handle both)
-                    if (dir === 'UP') playerGridY.value += 1;
-                    if (dir === 'DOWN' && playerGridY.value > 0) playerGridY.value -= 1;
+                    if (dir === 'UP') posY.value += 1;
+                    if (dir === 'DOWN' && posY.value > 0) posY.value -= 1;
 
-                    // Smooth slide back to center during jump
-                    isJumping.value = 1;
-                    playerOffsetX.value = withTiming(0, {
-                        duration: 150,
-                        easing: Easing.out(Easing.quad)
-                    });
-                    isJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+                    // Smooth jump state management (Log/Lane will handle offset)
+                    playerJumping.value = 1;
+                    playerJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
 
-                    // Instant UI-thread grace period
-                    sharedRidingId.value = null;
+                    // Instant UI-thread grace period (Lanes handle ridingId)
                     safeGracePeriod.value = 1;
                     safeGracePeriod.value = withDelay(250, withTiming(0, { duration: 0 }));
 
@@ -216,18 +213,13 @@ export const Game = () => {
             // Only trigger tap if we haven't already processed a move via pan
             if (!isGestureProcessing.value) {
                 // Instant optimistic move on UI thread
-                playerGridY.value += 1;
+                posY.value += 1;
 
-                // Smooth slide back to center during jump
-                isJumping.value = 1;
-                playerOffsetX.value = withTiming(0, {
-                    duration: 150,
-                    easing: Easing.out(Easing.quad)
-                });
-                isJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+                // Smooth jump state management (Log/Lane will handle offset)
+                playerJumping.value = 1;
+                playerJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
 
-                // Instant UI-thread grace period
-                sharedRidingId.value = null;
+                // Instant UI-thread grace period (Lanes handle ridingId)
                 safeGracePeriod.value = 1;
                 safeGracePeriod.value = withDelay(250, withTiming(0, { duration: 0 }));
 
@@ -256,11 +248,11 @@ export const Game = () => {
                                     speed={lane.speed}
                                     direction={lane.direction}
                                     status={status}
-                                    playerGridX={playerGridX}
-                                    playerGridY={playerGridY}
+                                    posX={posX}
+                                    posY={posY}
                                     playerOffsetX={playerOffsetX}
                                     sharedRidingId={sharedRidingId}
-                                    isJumping={isJumping}
+                                    playerJumping={playerJumping}
                                     safeGracePeriod={safeGracePeriod}
                                     hasRoadAbove={lane.type === 'road' && i < mapLanes.length - 1 && mapLanes[i + 1].type === 'road'}
                                 />
@@ -268,8 +260,9 @@ export const Game = () => {
                         })}
                         <Player
                             playerOffsetX={playerOffsetX}
-                            gridXValue={playerGridX}
-                            gridYValue={playerGridY}
+                            posX={posX}
+                            posY={posY}
+                            status={status}
                         />
                     </Animated.View>
 

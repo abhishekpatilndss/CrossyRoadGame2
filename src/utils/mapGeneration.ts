@@ -100,9 +100,9 @@ export const generateNewLane = (index: number): LaneData => {
         // Roads and Rivers need movement data
         direction = Math.random() > 0.5 ? 'LEFT' : 'RIGHT';
         // Increase duration for slower movement
-        // Road: 3s to 6s, River: 5s to 9s
-        const baseSpeed = type === 'road' ? 3000 : 5000;
-        const variance = type === 'road' ? 3000 : 4000;
+        // Road: 5s to 9s, River: 6s to 11s
+        const baseSpeed = type === 'road' ? 5000 : 6000;
+        const variance = type === 'road' ? 4000 : 5000;
         speed = Math.floor(Math.random() * variance) + baseSpeed;
     }
 

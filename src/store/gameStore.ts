@@ -41,7 +41,7 @@ export const useGameStore = create<GameState>((set) => ({
 
     mapLanes: (() => {
         resetMapGenerator();
-        return Array.from({ length: 40 }, (_, i) => generateNewLane(i - 5));
+        return Array.from({ length: 25 }, (_, i) => generateNewLane(i - 5));
     })(),
     cameraScrollY: 0,
     playerDir: 'UP',
@@ -58,7 +58,7 @@ export const useGameStore = create<GameState>((set) => ({
             cameraScrollY: 0,
             playerDir: 'UP',
             lastMoveTimestamp: Date.now(),
-            mapLanes: Array.from({ length: 40 }, (_, i) => generateNewLane(i - 5))
+            mapLanes: Array.from({ length: 25 }, (_, i) => generateNewLane(i - 5))
         });
     },
 
@@ -109,18 +109,17 @@ export const useGameStore = create<GameState>((set) => ({
 
         let newMapLanes = [...state.mapLanes];
 
-        // Infinite map generation: If player is within 20 lanes of the "end", generate more
+        // Infinite map generation: If player is within 12 lanes of the "end", generate more
         const maxLaneIndex = newMapLanes[newMapLanes.length - 1].index;
-        if (maxLaneIndex - newY < 20) {
+        if (maxLaneIndex - newY < 12) {
             // Add 5 new lanes
             for (let i = 1; i <= 5; i++) {
                 newMapLanes.push(generateNewLane(maxLaneIndex + i));
             }
         }
 
-        // Garbage collection: Remove lanes that are too far behind to save memory/processing
-        // If the lowest lane index is more than 15 lanes behind the player, remove it
-        if (newY - newMapLanes[0].index > 15) {
+        // Garbage collection: Remove lanes that are more than 10 lanes behind the player
+        if (newY - newMapLanes[0].index > 10) {
             newMapLanes.shift();
         }
 

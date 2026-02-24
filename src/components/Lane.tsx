@@ -5,8 +5,10 @@ import { LaneObject } from '../utils/mapGeneration';
 // Note: projection.ts madhun gridToScreen yet ahe
 import { gridToScreen } from '../utils/projection';
 import { TILE_SIZE, GRID_WIDTH, LANE_HEIGHT } from '../constants/game';
+import { useAnimatedReaction, withTiming, Easing, runOnJS } from 'react-native-reanimated';
 import { Car } from './Car';
 import { Log } from './Log';
+import { useGameStore } from '../store/gameStore';
 
 // 1. Static Object Component (Trees/Rocks/Bushes sathi)
 const VoxelObject = ({ type, x }: { type: 'tree' | 'rock' | 'bush'; x: number }) => {
@@ -36,16 +38,44 @@ interface LaneProps {
     speed?: number;
     direction?: 'LEFT' | 'RIGHT';
     status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
-    playerGridX: SharedValue<number>;
-    playerGridY: SharedValue<number>;
+    posX: SharedValue<number>;
+    posY: SharedValue<number>;
     playerOffsetX: SharedValue<number>;
     sharedRidingId: SharedValue<string | null>;
-    isJumping: SharedValue<number>;
+    playerJumping: SharedValue<number>;
     safeGracePeriod: SharedValue<number>;
     hasRoadAbove?: boolean;
 }
 
-export const Lane = React.memo(({ type, index, objects, speed, direction, status, playerGridX, playerGridY, playerOffsetX, sharedRidingId, isJumping, safeGracePeriod, hasRoadAbove }: LaneProps) => {
+export const Lane = React.memo(({ type, index, objects, speed, direction, status, posX, posY, playerOffsetX, sharedRidingId, playerJumping, safeGracePeriod, hasRoadAbove }: LaneProps) => {
+    const setRidingLogId = useGameStore((state) => state.setRidingLogId);
+
+    // 1. Land-based Centering: If we land on grass/road/rail, reset the offset
+    useAnimatedReaction(
+        () => ({
+            py: posY.value,
+            pj: playerJumping.value,
+            st: status,
+        }),
+        (cur, prev) => {
+            if (cur.st !== 'PLAYING') return;
+
+            // If player is on THIS lane and it's NOT a river
+            if (cur.py === index && type !== 'river' && cur.pj === 0) {
+                if (Math.abs(playerOffsetX.value) > 1) {
+                    // Force detach from any logs and center up
+                    sharedRidingId.value = null;
+                    runOnJS(setRidingLogId)(null);
+
+                    playerOffsetX.value = withTiming(0, {
+                        duration: 150,
+                        easing: Easing.out(Easing.quad)
+                    });
+                }
+            }
+        },
+        [index, type, status, playerOffsetX, sharedRidingId]
+    );
 
     const pos = gridToScreen(0, index);
 
@@ -84,6 +114,10 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
         if (type !== 'road') return null;
         const dir = direction || 'RIGHT';
 
+        // Crossy Road style palette
+        const CAR_COLORS = ['#ff4d4d', '#4d79ff', '#ffcc4d', '#4dff88', '#cc4dff', '#ff944d'];
+        const carColor = CAR_COLORS[index % CAR_COLORS.length];
+
         // Slightly slower traffic for a better feel: 3s to 6s range
         const spd = speed || 5000;
 
@@ -97,8 +131,9 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={0}
                     status={status}
-                    playerGridX={playerGridX}
-                    playerGridY={playerGridY}
+                    posX={posX}
+                    posY={posY}
+                    color={carColor}
                 />
                 <Car
                     key={`car-${index}-2`}
@@ -108,8 +143,9 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={spd * 0.45}
                     status={status}
-                    playerGridX={playerGridX}
-                    playerGridY={playerGridY}
+                    posX={posX}
+                    posY={posY}
+                    color={carColor}
                 />
             </>
         );
@@ -135,11 +171,11 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={0}
                     status={status}
-                    playerGridX={playerGridX}
-                    playerGridY={playerGridY}
+                    posX={posX}
+                    posY={posY}
                     playerOffsetX={playerOffsetX}
                     sharedRidingId={sharedRidingId}
-                    isJumping={isJumping}
+                    playerJumping={playerJumping}
                     safeGracePeriod={safeGracePeriod}
                 />
                 <Log
@@ -151,11 +187,11 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                     speed={spd}
                     delay={spd * 0.5}
                     status={status}
-                    playerGridX={playerGridX}
-                    playerGridY={playerGridY}
+                    posX={posX}
+                    posY={posY}
                     playerOffsetX={playerOffsetX}
                     sharedRidingId={sharedRidingId}
-                    isJumping={isJumping}
+                    playerJumping={playerJumping}
                     safeGracePeriod={safeGracePeriod}
                 />
                 {isLilypadLane && (
@@ -168,11 +204,11 @@ export const Lane = React.memo(({ type, index, objects, speed, direction, status
                         speed={spd}
                         delay={spd * 0.25}
                         status={status}
-                        playerGridX={playerGridX}
-                        playerGridY={playerGridY}
+                        posX={posX}
+                        posY={posY}
                         playerOffsetX={playerOffsetX}
                         sharedRidingId={sharedRidingId}
-                        isJumping={isJumping}
+                        playerJumping={playerJumping}
                         safeGracePeriod={safeGracePeriod}
                     />
                 )}

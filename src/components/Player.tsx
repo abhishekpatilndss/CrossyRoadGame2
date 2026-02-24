@@ -17,12 +17,14 @@ import { TILE_SIZE, ISO_SCALE_Y, LANE_HEIGHT } from '../constants/game';
 
 export const Player = ({
     playerOffsetX,
-    gridXValue,
-    gridYValue
+    posX,
+    posY,
+    status
 }: {
     playerOffsetX: SharedValue<number>,
-    gridXValue: SharedValue<number>,
-    gridYValue: SharedValue<number>
+    posX: SharedValue<number>,
+    posY: SharedValue<number>,
+    status: string
 }) => {
     const playerPos = useGameStore((state) => state.playerPos);
     const playerDir = useGameStore((state) => state.playerDir);
@@ -60,10 +62,11 @@ export const Player = ({
     // 4. Reactive Animation System (Runs entirely on UI thread)
     useAnimatedReaction(
         () => ({
-            gx: gridXValue.value,
-            gy: gridYValue.value,
+            gx: posX.value,
+            gy: posY.value,
+            st: status,
         }),
-        (cur: { gx: number, gy: number }, prev: { gx: number, gy: number } | null | undefined) => {
+        (cur: { gx: number, gy: number, st: string }, prev: { gx: number, gy: number, st: string } | null | undefined) => {
             if (!prev || (cur.gx === prev.gx && cur.gy === prev.gy)) return;
 
             const screenPos = gridToScreen(cur.gx, cur.gy);
@@ -114,7 +117,7 @@ export const Player = ({
                 scoreOpacity.value = withTiming(0, { duration: 400 });
             }
         },
-        [gridXValue, gridYValue]
+        [posX, posY] // Removed playerOffsetX, status, isDead as they are not directly used in the reaction's logic or derived from props
     );
 
     // Sync initial positions once or if shared values are reset

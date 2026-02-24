@@ -21,19 +21,22 @@ type Props = {
   speed?: number;
   delay?: number;
   status: 'IDLE' | 'PLAYING' | 'GAME_OVER';
-  playerGridX: SharedValue<number>;
-  playerGridY: SharedValue<number>;
+  posX: SharedValue<number>;
+  posY: SharedValue<number>;
   id?: string;
+  color?: string;
 };
 
 export const Car: React.FC<Props> = ({
+  id,
   laneIndex,
   direction,
-  speed = 4500,
+  speed = 6000,
   delay = 0,
   status,
-  playerGridX,
-  playerGridY,
+  posX,
+  posY,
+  color = '#ff4d4d',
 }) => {
   const setGameOver = useGameStore((state) => state.setGameOver);
 
@@ -73,22 +76,24 @@ export const Car: React.FC<Props> = ({
   useAnimatedReaction(
     () => ({
       tx: translateX.value,
-      px: playerGridX.value,
-      py: playerGridY.value,
+      px: posX.value,
+      py: posY.value,
     }),
-    (current) => {
-      // Only check collision if playing and player is physically standing on this car's lane
-      if (status === 'PLAYING' && laneIndex === current.py) {
-        // Player's visual center X based on grid coordinates
-        const playerPixelX = current.px * TILE_SIZE;
+    (cur) => {
+      const { tx: currentX, px: currentPlayerX, py: currentPlayerY } = cur;
+      // OPTIMIZATION: Early return if player is not in this lane
+      if (status !== 'PLAYING' || laneIndex !== currentPlayerY) return;
 
-        // Increased sensitivity: Trigger Game Over as soon as car and player visual boxes touch
-        if (Math.abs(translateX.value - playerPixelX) < TILE_SIZE * 0.82) {
-          runOnJS(setGameOver)();
-        }
+      // Player's visual center X based on grid coordinates
+      const playerPixelX = currentPlayerX * TILE_SIZE;
+
+      // Increased sensitivity: Trigger Game Over as soon as car and player visual boxes touch
+      // Adjusted threshold for wider car (TILE_SIZE * 1.15)
+      if (Math.abs(currentX - playerPixelX) < TILE_SIZE * 1.15) {
+        runOnJS(setGameOver)();
       }
     },
-    [status, laneIndex, setGameOver] // No longer depends on playerX/playerY props
+    [posX, posY, id, status, laneIndex, setGameOver]
   );
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -105,8 +110,10 @@ export const Car: React.FC<Props> = ({
         styles.car,
         {
           left: 0,
-          bottom: LANE_HEIGHT * 0.15, // Sits correctly on the new 3D Voxel curb parent
+          bottom: LANE_HEIGHT * 0.1, // Adjusted for larger size
           zIndex: 10,
+          backgroundColor: color,
+          borderColor: color === '#ff4d4d' ? '#cc0000' : 'rgba(0,0,0,0.2)', // Use darker border
         },
         animatedStyle,
       ]}
@@ -115,10 +122,10 @@ export const Car: React.FC<Props> = ({
       <View style={[styles.window, isRight ? { right: 8 } : { left: 8 }]} />
 
       {/* Wheels */}
-      <View style={[styles.wheel, { top: -4, left: 4 }]} />
-      <View style={[styles.wheel, { top: -4, right: 4 }]} />
-      <View style={[styles.wheel, { bottom: -4, left: 4 }]} />
-      <View style={[styles.wheel, { bottom: -4, right: 4 }]} />
+      <View style={[styles.wheel, { top: -6, left: 10 }]} />
+      <View style={[styles.wheel, { top: -6, right: 10 }]} />
+      <View style={[styles.wheel, { bottom: -6, left: 10 }]} />
+      <View style={[styles.wheel, { bottom: -6, right: 10 }]} />
     </Animated.View>
   );
 };
@@ -126,28 +133,26 @@ export const Car: React.FC<Props> = ({
 const styles = StyleSheet.create({
   car: {
     position: 'absolute',
-    width: TILE_SIZE * 0.9,
-    height: LANE_HEIGHT * 0.6,
-    backgroundColor: '#ff4d4d',
-    borderRadius: 6,
+    width: TILE_SIZE * 1.6,
+    height: LANE_HEIGHT * 0.85,
+    borderRadius: 8,
     borderWidth: 2,
-    borderColor: '#cc0000',
   },
   window: {
     position: 'absolute',
-    top: 4,
-    width: 10,
-    height: LANE_HEIGHT * 0.6 - 12,
+    top: 6,
+    width: 14,
+    height: LANE_HEIGHT * 0.85 - 12,
     backgroundColor: '#87CEEB',
-    borderRadius: 2,
+    borderRadius: 3,
     borderWidth: 1,
     borderColor: '#5B92E5',
   },
   wheel: {
     position: 'absolute',
-    width: 10,
-    height: 4,
+    width: 12,
+    height: 6,
     backgroundColor: '#333',
-    borderRadius: 2,
+    borderRadius: 3,
   }
 });
