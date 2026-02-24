@@ -56,16 +56,21 @@ export const generateNewLane = (index: number): LaneData => {
 
     // Determine type based on stripe logic
     if (stripeRemaining <= 0) {
-        // Switch type: Grass can transition to Road or River
+        // Switch type: Grass can transition to Road, River, or Rail
         if (currentStripeType === 'grass') {
-            currentStripeType = Math.random() > 0.5 ? 'road' : 'river';
+            const roll = Math.random();
+            if (roll < 0.4) currentStripeType = 'road';
+            else if (roll < 0.75) currentStripeType = 'river';
+            else currentStripeType = 'rail'; // 25% chance of railway
         } else {
-            // Road and River always transition back to Grass for safety/padding
+            // Road, River, and Rail always transition back to Grass for safety/padding
             currentStripeType = 'grass';
         }
 
-        // Generate a random width for the new stripe (2 to 4 lanes wide)
-        stripeRemaining = Math.floor(Math.random() * 3) + 2;
+        // Rail lanes are single-lane (1 track), others 2-4 lanes wide
+        stripeRemaining = currentStripeType === 'rail'
+            ? 1
+            : Math.floor(Math.random() * 3) + 2;
     }
 
     stripeRemaining--;
@@ -96,14 +101,17 @@ export const generateNewLane = (index: number): LaneData => {
                 usedX.add(gridX);
             }
         }
-    } else if (type === 'road' || type === 'river') {
-        // Roads and Rivers need movement data
+    } else if (type === 'road' || type === 'river' || type === 'rail') {
+        // Roads, Rivers and Rails need movement data
         direction = Math.random() > 0.5 ? 'LEFT' : 'RIGHT';
-        // Increase duration for slower movement
-        // Road: 5s to 9s, River: 6s to 11s
-        const baseSpeed = type === 'road' ? 5000 : 6000;
-        const variance = type === 'road' ? 4000 : 5000;
-        speed = Math.floor(Math.random() * variance) + baseSpeed;
+        if (type === 'road') {
+            speed = Math.floor(Math.random() * 4000) + 5000;
+        } else if (type === 'river') {
+            speed = Math.floor(Math.random() * 5000) + 6000;
+        } else {
+            // Rail: fast train, 1500ms to 3000ms per pass
+            speed = Math.floor(Math.random() * 1500) + 2500;
+        }
     }
 
     return { id: `lane-${index}`, type, index, objects, speed, direction };

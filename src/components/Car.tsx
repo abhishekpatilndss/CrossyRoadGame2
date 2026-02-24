@@ -90,7 +90,7 @@ export const Car: React.FC<Props> = ({
       // Increased sensitivity: Trigger Game Over as soon as car and player visual boxes touch
       // Adjusted threshold for wider car (TILE_SIZE * 1.15)
       if (Math.abs(currentX - playerPixelX) < TILE_SIZE * 1.15) {
-        runOnJS(setGameOver)();
+        runOnJS(setGameOver)('car');
       }
     },
     [posX, posY, id, status, laneIndex, setGameOver]

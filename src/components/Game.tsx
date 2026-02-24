@@ -50,14 +50,13 @@ export const Game = () => {
 
     const scrollValue = useSharedValue(useGameStore.getState().cameraScrollY);
 
-    // Sync scrollValue with store without re-rendering component
+    // Sync scrollValue with store without re-rendering component.
+    // posX/posY are deliberately NOT synced here during gameplay — the gesture
+    // handler does the optimistic UI-thread update avoiding a JS round-trip stutter.
     useEffect(() => {
         const unsubscribe = useGameStore.subscribe(
             (state) => {
                 scrollValue.value = state.cameraScrollY;
-                // Sync grid values without re-rendering Game
-                posX.value = state.playerPos.x;
-                posY.value = state.playerPos.y;
             }
         );
         return unsubscribe;
@@ -70,17 +69,29 @@ export const Game = () => {
     const cameraY = useSharedValue(0);
     const posX = useSharedValue(useGameStore.getState().playerPos.x);
     const posY = useSharedValue(useGameStore.getState().playerPos.y);
-    const playerOffsetX = useSharedValue(useGameStore.getState().playerOffsetX);
-    const sharedRidingId = useSharedValue<string | null>(null); // UI-thread master for riding state
+    const playerOffsetX = useSharedValue(0);
+    const sharedRidingId = useSharedValue<string | null>(null);
     const safeGracePeriod = useSharedValue(0);
     const playerJumping = useSharedValue(0);
 
-    // Initial values from store (one-time on mount or status change)
-    const initialPos = useRef(useGameStore.getState().playerPos).current;
-    if (posX.value === 0 && posY.value === 0 && initialPos.y !== 0) {
-        posX.value = initialPos.x;
-        posY.value = initialPos.y;
-    }
+    // useRef preserved here so hook CALL ORDER is stable across renders.
+    // Holds the last confirmed spawn position for reference.
+    const spawnPosRef = useRef(useGameStore.getState().playerPos);
+
+    // On status change (start / restart): snap ALL position shared values back to
+    // the store's safe spawn position. The move-time subscriber deliberately does
+    // NOT sync posX/posY (that caused 1-2 frame jank); status changes are
+    // infrequent so this is safe.
+    useEffect(() => {
+        const { playerPos } = useGameStore.getState();
+        spawnPosRef.current = playerPos;
+        posX.value = playerPos.x;
+        posY.value = playerPos.y;
+        playerOffsetX.value = 0;
+        sharedRidingId.value = null;
+        safeGracePeriod.value = 0;
+        playerJumping.value = 0;
+    }, [status]);
 
     // 3. Continuous Drowning & Screen-Off Check
     useAnimatedReaction(
@@ -104,19 +115,19 @@ export const Game = () => {
                 // If riding but off screen -> Die
                 if (lane && lane.type === 'river') {
                     if (cur.rid === null || isOffScreenX) {
-                        runOnJS(setGameOver)();
+                        runOnJS(setGameOver)('water');
                     }
                 } else if (isOffScreenX && cur.rid !== null) {
                     // Even on non-river lanes, if riding, check if off-screen? 
                     // (Actually logs/cars only in specific lanes, but safe to check)
-                    runOnJS(setGameOver)();
+                    runOnJS(setGameOver)('screen');
                 }
             }
         },
         [mapLanes, setGameOver]
     );
 
-    // 4. Camera management (Vertical follows jumps, Horizontal follows riding)
+    // 4. Camera management (snappy — follows player immediately)
     useAnimatedReaction(
         () => ({
             gx: posX.value,
@@ -126,9 +137,9 @@ export const Game = () => {
         (cur) => {
             const screenPos = gridToScreen(cur.gx, cur.gy);
             const totalX = screenPos.x + cur.ox;
-
-            cameraX.value = withSpring(totalX, { damping: 30, stiffness: 200 });
-            cameraY.value = withSpring(screenPos.y, { damping: 30, stiffness: 200 });
+            // Tighter spring: player pop feels instant, no visible lag
+            cameraX.value = withSpring(totalX, { damping: 25, stiffness: 350, mass: 0.6 });
+            cameraY.value = withSpring(screenPos.y, { damping: 25, stiffness: 350, mass: 0.6 });
         },
         [posX, posY, playerOffsetX]
     );
@@ -139,7 +150,7 @@ export const Game = () => {
 
         const interval = setInterval(() => {
             tick();
-        }, 16); // ~60fps logic tick
+        }, 50); // 20fps is plenty for camera scroll — reduces JS thread load
 
         return () => clearInterval(interval);
     }, [status, tick]);
@@ -183,24 +194,26 @@ export const Game = () => {
                         playerOffsetX.value -= TILE_SIZE;
                     }
 
-                    // Smooth jump state management (Log/Lane will handle offset)
                     playerJumping.value = 1;
                     playerJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
+
+                    // Auto-reset the gate after hop duration so next swipe registers
+                    isGestureProcessing.value = withDelay(130, withTiming(0, { duration: 0 })) as unknown as boolean;
 
                     runOnJS(movePlayer)(dir);
                 } else {
                     const dir = translationY > 0 ? 'DOWN' : 'UP';
-                    // Instant optimistic move on UI thread (Y only goes up/forward usually, but handle both)
                     if (dir === 'UP') posY.value += 1;
                     if (dir === 'DOWN' && posY.value > 0) posY.value -= 1;
 
-                    // Smooth jump state management (Log/Lane will handle offset)
                     playerJumping.value = 1;
                     playerJumping.value = withDelay(150, withTiming(0, { duration: 0 }));
 
-                    // Instant UI-thread grace period (Lanes handle ridingId)
                     safeGracePeriod.value = 1;
                     safeGracePeriod.value = withDelay(250, withTiming(0, { duration: 0 }));
+
+                    // Auto-reset the gate after hop duration so next swipe registers
+                    isGestureProcessing.value = withDelay(130, withTiming(0, { duration: 0 })) as unknown as boolean;
 
                     runOnJS(movePlayer)(dir);
                 }
@@ -237,27 +250,35 @@ export const Game = () => {
                     <ScoreDisplay />
 
                     <Animated.View style={[styles.world, worldStyle]}>
-                        {mapLanes.map((lane, i) => {
-                            const hasRoadAbove = i < mapLanes.length - 1 && mapLanes[i + 1].type === 'road';
-                            return (
-                                <Lane
-                                    key={lane.id}
-                                    type={lane.type}
-                                    index={lane.index}
-                                    objects={lane.objects}
-                                    speed={lane.speed}
-                                    direction={lane.direction}
-                                    status={status}
-                                    posX={posX}
-                                    posY={posY}
-                                    playerOffsetX={playerOffsetX}
-                                    sharedRidingId={sharedRidingId}
-                                    playerJumping={playerJumping}
-                                    safeGracePeriod={safeGracePeriod}
-                                    hasRoadAbove={lane.type === 'road' && i < mapLanes.length - 1 && mapLanes[i + 1].type === 'road'}
-                                />
-                            );
-                        })}
+                        {mapLanes
+                            // Only render lanes in the visible window (10 behind, 22 ahead of player)
+                            // This prevents mounting hundreds of Lane components as the infinite map grows
+                            .filter(l => {
+                                const py = useGameStore.getState().playerPos.y;
+                                return l.index >= py - 10 && l.index <= py + 22;
+                            })
+                            .map((lane) => {
+                                const laneArrayIdx = mapLanes.indexOf(lane);
+                                const hasRoadAbove = laneArrayIdx < mapLanes.length - 1 && mapLanes[laneArrayIdx + 1].type === 'road';
+                                return (
+                                    <Lane
+                                        key={lane.id}
+                                        type={lane.type}
+                                        index={lane.index}
+                                        objects={lane.objects}
+                                        speed={lane.speed}
+                                        direction={lane.direction}
+                                        status={status}
+                                        posX={posX}
+                                        posY={posY}
+                                        playerOffsetX={playerOffsetX}
+                                        sharedRidingId={sharedRidingId}
+                                        playerJumping={playerJumping}
+                                        safeGracePeriod={safeGracePeriod}
+                                        hasRoadAbove={lane.type === 'road' && hasRoadAbove}
+                                    />
+                                );
+                            })}
                         <Player
                             playerOffsetX={playerOffsetX}
                             posX={posX}

@@ -15,6 +15,7 @@ interface GameState {
     ridingLogId: string | null;
     score: number;
     status: GameStatus;
+    deathCause: string | null;
     playerDir: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
 
     mapLanes: LaneData[];
@@ -29,7 +30,7 @@ interface GameState {
     tick: () => void;
     handleTap: () => void;
     resetGame: () => void;
-    setGameOver: () => void;
+    setGameOver: (cause?: string) => void;
 }
 
 export const useGameStore = create<GameState>((set) => ({
@@ -38,10 +39,12 @@ export const useGameStore = create<GameState>((set) => ({
     ridingLogId: null,
     score: 0,
     status: 'IDLE',
+    deathCause: null,
 
     mapLanes: (() => {
         resetMapGenerator();
-        return Array.from({ length: 25 }, (_, i) => generateNewLane(i - 5));
+        // Start with 40 lanes (-5 → 34) so the world feels deep from the first second
+        return Array.from({ length: 40 }, (_, i) => generateNewLane(i - 5));
     })(),
     cameraScrollY: 0,
     playerDir: 'UP',
@@ -52,13 +55,14 @@ export const useGameStore = create<GameState>((set) => ({
         resetMapGenerator();
         set({
             status: 'PLAYING',
+            deathCause: null,
             score: 0,
             playerPos: { x: Math.floor(GRID_WIDTH / 2), y: 0 },
             playerOffsetX: 0,
             cameraScrollY: 0,
             playerDir: 'UP',
             lastMoveTimestamp: Date.now(),
-            mapLanes: Array.from({ length: 25 }, (_, i) => generateNewLane(i - 5))
+            mapLanes: Array.from({ length: 40 }, (_, i) => generateNewLane(i - 5))
         });
     },
 
@@ -109,17 +113,16 @@ export const useGameStore = create<GameState>((set) => ({
 
         let newMapLanes = [...state.mapLanes];
 
-        // Infinite map generation: If player is within 12 lanes of the "end", generate more
+        // Infinite map generation: keep a 25-lane lookahead buffer, add 15 at a time
         const maxLaneIndex = newMapLanes[newMapLanes.length - 1].index;
-        if (maxLaneIndex - newY < 12) {
-            // Add 5 new lanes
-            for (let i = 1; i <= 5; i++) {
+        if (maxLaneIndex - newY < 25) {
+            for (let i = 1; i <= 15; i++) {
                 newMapLanes.push(generateNewLane(maxLaneIndex + i));
             }
         }
 
-        // Garbage collection: Remove lanes that are more than 10 lanes behind the player
-        if (newY - newMapLanes[0].index > 10) {
+        // Garbage collection: keep 20 lanes behind the player (well past the visible area)
+        while (newMapLanes.length > 1 && newY - newMapLanes[0].index > 20) {
             newMapLanes.shift();
         }
 
@@ -150,14 +153,25 @@ export const useGameStore = create<GameState>((set) => ({
     tick: () => set((state) => {
         if (state.status !== 'PLAYING') return state;
 
-        // Slightly increase scroll speed over time? Or constant for now.
         const scrollAmount = 0.01;
         const nextScroll = state.cameraScrollY + scrollAmount;
 
-        // Check if player is too far behind (fell off screen)
-        // Assume player loses if they are more than ~5 lanes behind the camera scroll position
+        // Game over if player falls too far behind camera
         if (state.playerPos.y < nextScroll - 4) {
             return { ...state, status: 'GAME_OVER' };
+        }
+
+        // Also generate lanes proactively based on camera scroll position
+        // (player might not be moving but camera still auto-advances)
+        let newMapLanes = state.mapLanes;
+        const maxLaneIndex = newMapLanes[newMapLanes.length - 1].index;
+        const cameraFront = Math.ceil(nextScroll) + 25;
+        if (maxLaneIndex < cameraFront) {
+            newMapLanes = [...newMapLanes];
+            for (let i = 1; i <= 15; i++) {
+                newMapLanes.push(generateNewLane(maxLaneIndex + i));
+            }
+            return { cameraScrollY: nextScroll, mapLanes: newMapLanes };
         }
 
         return { cameraScrollY: nextScroll };
@@ -166,7 +180,7 @@ export const useGameStore = create<GameState>((set) => ({
     setPlayerOffsetX: (offset) => set({ playerOffsetX: offset }),
     setRidingLogId: (id: string | null) => set({ ridingLogId: id }),
 
-    resetGame: () => set((state) => {
+    resetGame: () => set(() => {
         resetMapGenerator();
         return {
             playerPos: { x: Math.floor(GRID_WIDTH / 2), y: 0 },
@@ -174,11 +188,13 @@ export const useGameStore = create<GameState>((set) => ({
             ridingLogId: null,
             score: 0,
             status: 'IDLE',
+            deathCause: null,
             cameraScrollY: 0,
+            playerDir: 'UP' as const,
             lastMoveTimestamp: 0,
             mapLanes: Array.from({ length: 40 }, (_, i) => generateNewLane(i - 5))
         };
     }),
 
-    setGameOver: () => set({ status: 'GAME_OVER' }),
+    setGameOver: (cause?: string) => set({ status: 'GAME_OVER', deathCause: cause || null }),
 }));

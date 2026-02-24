@@ -28,6 +28,7 @@ export const Player = ({
 }) => {
     const playerPos = useGameStore((state) => state.playerPos);
     const playerDir = useGameStore((state) => state.playerDir);
+    // NOTE: deathCause is handled via store subscription below, not a render-style selector
 
     // This shared value will now be passed as a prop for ultra-smooth riding
     const offsetValue = playerOffsetX;
@@ -58,6 +59,10 @@ export const Player = ({
     const scoreTranslateY = useSharedValue(0);
     const particleScale = useSharedValue(0);
     const rotation = useSharedValue(0); // 0 = UP, 90 = RIGHT, 180 = DOWN, 270 = LEFT
+
+    // Splash effects for river death
+    const splashScale = useSharedValue(0);
+    const splashOpacity = useSharedValue(0);
 
     // 4. Reactive Animation System (Runs entirely on UI thread)
     useAnimatedReaction(
@@ -135,29 +140,75 @@ export const Player = ({
         shadowOpacity.value = 0.3 - heightFactor * 0.2;
     });
 
-    // Update rotation
+    // Update rotation based on player direction
     useEffect(() => {
-        const dirMap = {
-            UP: 0,
-            RIGHT: 90,
-            DOWN: 180,
-            LEFT: 270
-        };
-        const targetRotation = dirMap[playerDir];
-        rotation.value = withSpring(targetRotation, { damping: 20 });
+        const dirMap = { UP: 0, RIGHT: 90, DOWN: 180, LEFT: 270 };
+        rotation.value = withSpring(dirMap[playerDir], { damping: 20 });
     }, [playerDir]);
+
+    // Death animation: subscribe directly to the store so it fires the INSTANT
+    // setGameOver('car') is called — independent of React re-render timing.
+    useEffect(() => {
+        const unsub = useGameStore.subscribe((state, prevState) => {
+            if (
+                state.status === 'GAME_OVER' &&
+                (state.deathCause === 'car' || state.deathCause === 'train' || state.deathCause === 'water') &&
+                prevState.status !== 'GAME_OVER'
+            ) {
+                if (state.deathCause === 'water') {
+                    // SINK & SPLASH Animation
+                    // 1. Fox sinks into the water and shrinks
+                    jumpY.value = withTiming(LANE_HEIGHT * 0.8, { duration: 300, easing: Easing.in(Easing.ease) });
+                    scale.value = withTiming(0, { duration: 300 });
+                    // 2. Play splash ripple
+                    splashOpacity.value = 1;
+                    splashScale.value = 0.2;
+                    splashScale.value = withTiming(2, { duration: 600, easing: Easing.out(Easing.ease) });
+                    splashOpacity.value = withTiming(0, { duration: 600 });
+                } else {
+                    // SQUASH Flat Animation (Car or Train)
+                    const isTrain = state.deathCause === 'train';
+                    const targetSquash = isTrain ? 0.05 : 0.15;
+                    const targetY = isTrain ? LANE_HEIGHT * 0.35 : LANE_HEIGHT * 0.32;
+
+                    squash.value = withSpring(targetSquash, { damping: 8, stiffness: 180 });
+                    jumpY.value = withSpring(targetY, { damping: 8, stiffness: 180 });
+                }
+            } else if (
+                (state.status === 'IDLE' || state.status === 'PLAYING') &&
+                prevState.status === 'GAME_OVER'
+            ) {
+                // RESTORE on restart
+                if (squash.value < 0.5) {
+                    squash.value = withTiming(1, { duration: 120 });
+                    jumpY.value = withTiming(0, { duration: 120 });
+                }
+                if (scale.value < 1) {
+                    scale.value = withTiming(1, { duration: 150 });
+                    jumpY.value = withTiming(0, { duration: 150 });
+                }
+            }
+        });
+        return unsub;
+    }, []);
 
     const animatedStyle = useAnimatedStyle(() => {
         const isRight = playerDir === 'RIGHT';
         const isLeft = playerDir === 'LEFT';
+
+        // When squashed heavily (death), cap the width expansion so it's a realistic splat
+        const currentSquash = squash.value;
+        const currentScaleX = currentSquash < 0.08 ? 3.5 : (currentSquash < 0.5 ? 2.5 : (1 / currentSquash));
+
         return {
             transform: [
                 { translateX: gridX.value + offsetValue.value },
                 { translateY: gridY.value + jumpY.value },
                 // Directional tilt + wobbling
                 { rotate: `${(rotation.value * 0.05) + (isRight ? tilt.value : isLeft ? -tilt.value : 0)}deg` },
-                { scaleY: squash.value },
-                { scaleX: 1 / squash.value } // Preserve volume
+                { scale: scale.value },
+                { scaleY: currentSquash },
+                { scaleX: currentScaleX } // Cap width expansion
             ],
             // Dynamic zIndex based on depth to handle overlap correctly
             // (1000 - y) * 10 matches Lane resolution, then +5 ensures we are ABOVE our lane's obstacles (cars/logs)
@@ -179,6 +230,11 @@ export const Player = ({
     const particleStyle = useAnimatedStyle(() => ({
         transform: [{ scale: particleScale.value }],
         opacity: particleScale.value
+    }));
+
+    const splashStyle = useAnimatedStyle(() => ({
+        transform: [{ scale: splashScale.value }, { rotateX: '60deg' }], // Match isometric perspective
+        opacity: splashOpacity.value
     }));
 
     const isUp = playerDir === 'UP';
@@ -257,6 +313,9 @@ export const Player = ({
             <Animated.View style={[styles.floatingScore, scoreStyle]}>
                 <Text style={styles.scoreText}>+1</Text>
             </Animated.View>
+
+            {/* Juice: River Splash Ripple */}
+            <Animated.View style={[styles.splashRing, splashStyle]} />
         </Animated.View>
     );
 };
@@ -398,5 +457,15 @@ const styles = StyleSheet.create({
         textShadowColor: 'black',
         textShadowOffset: { width: 1, height: 1 },
         textShadowRadius: 2,
+    },
+    splashRing: {
+        position: 'absolute',
+        bottom: 0,
+        width: TILE_SIZE * 1.5,
+        height: TILE_SIZE * 1.5,
+        borderRadius: TILE_SIZE,
+        borderWidth: 4,
+        borderColor: '#00FFFF',
+        zIndex: 5,
     },
 });
